@@ -117,3 +117,9 @@ Invite `kevint-cerebras` + `danielkim-cerebras` to your solution repo and [fill 
 Email `Daniel.kim@cerebras.net` and `Kevin.taylor@cerebras.net` — we
 answer within 24 hours on business days. Spec clarifications: fine.
 "How do I write CSL": that's what the tutorials are for.
+
+# Design: Wafer-Scale Top-K k-NN
+
+**Start Time:** April 29, 2026 — 8:00 PM  
+**End Time:** April 30, 2026 — 11:30 PM  
+**Total Time Spent:** ~8–10 hours
