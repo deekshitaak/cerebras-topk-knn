@@ -1,5 +1,10 @@
 # Design: Wafer-Scale Top-K k-NN
 
+
+**Start Time:** April 29, 2026 — 8:00 PM  
+**End Time:** April 30, 2026 — 11:30 PM  
+**Total Time Spent:** ~8–10 hours
+
 ## Overview
 
 This implementation computes the Top-K nearest neighbors of a query vector `q` from a distributed dataset `D` using a P × P grid of processing elements (PEs) on the Cerebras Wafer-Scale Engine.
