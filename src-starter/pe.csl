@@ -1,0 +1,209 @@
+param memcpy_params;
+param c2d_params;
+
+param Mt: u16;
+param Nt: u16;
+param K: u16;
+
+const EXIT: local_task_id = @get_local_task_id(9);
+const gather_dist_x_task_id: local_task_id = @get_local_task_id(10);
+const gather_idx_x_task_id: local_task_id = @get_local_task_id(11);
+const gather_dist_y_task_id: local_task_id = @get_local_task_id(12);
+const gather_idx_y_task_id: local_task_id = @get_local_task_id(13);
+const merge_task_id: local_task_id = @get_local_task_id(18);
+
+const sys_mod = @import_module("<memcpy/memcpy>", memcpy_params);
+const mpi_x = @import_module("<collectives_2d/pe>", .{ .dim_params = c2d_params.x });
+const mpi_y = @import_module("<collectives_2d/pe>", .{ .dim_params = c2d_params.y });
+
+const Pw = @get_rectangle().width;
+const Ph = @get_rectangle().height;
+
+var px: u16;
+var py: u16;
+
+var D_tile = @zeros([Mt * Nt]f32);
+var q_vec = @zeros([Nt]f32);
+
+var out_dist = @zeros([K]f32);
+var out_idx = @zeros([K]i32);
+
+var global_dist = @zeros([K]f32);
+var global_idx = @zeros([K]i32);
+
+var dists = @zeros([Mt]f32);
+
+// Gather buffers
+var row_dist = @zeros([K * Pw]f32);
+var row_idx = @zeros([K * Pw]i32);
+
+var all_dist = @zeros([K * Pw * Ph]f32);
+var all_idx = @zeros([K * Pw * Ph]i32);
+
+var ptr_D: [*]f32 = &D_tile;
+var ptr_q: [*]f32 = &q_vec;
+var ptr_out_dist: [*]f32 = &out_dist;
+var ptr_out_idx: [*]i32 = &out_idx;
+var ptr_global_dist: [*]f32 = &global_dist;
+var ptr_global_idx: [*]i32 = &global_idx;
+
+fn main() void {
+  mpi_x.init();
+  mpi_y.init();
+
+  px = mpi_x.pe_id;
+  py = mpi_y.pe_id;
+
+  // Compute local squared L2 distance
+  for (@range(i16, Mt)) |i| {
+    var acc: f32 = 0.0;
+
+    for (@range(i16, Nt)) |j| {
+      const offset: i16 = i * @as(i16, Nt) + j;
+      const diff: f32 = D_tile[offset] - q_vec[j];
+      acc += diff * diff;
+    }
+
+    dists[i] = acc;
+  }
+
+  // Local Top-K with deterministic tie-breaking by global index
+  for (@range(i16, K)) |k| {
+    var best_idx: i16 = 0;
+    var best_val: f32 = 3.402823e38;
+
+    for (@range(i16, Mt)) |i| {
+      const global_i: i32 =
+        (@as(i32, py) * @as(i32, Pw) + @as(i32, px)) * @as(i32, Mt) + @as(i32, i);
+
+      const best_global: i32 =
+        (@as(i32, py) * @as(i32, Pw) + @as(i32, px)) * @as(i32, Mt) + @as(i32, best_idx);
+
+      if ((dists[i] < best_val) or ((dists[i] == best_val) and (global_i < best_global))) {
+        best_val = dists[i];
+        best_idx = i;
+      }
+    }
+
+    out_dist[k] = best_val;
+    out_idx[k] =
+      (@as(i32, py) * @as(i32, Pw) + @as(i32, px)) * @as(i32, Mt) + @as(i32, best_idx);
+
+    dists[best_idx] = 3.402823e38;
+  }
+
+  if (K <= 64) {
+  @activate(gather_dist_x_task_id);
+} else {
+  @activate(EXIT);
+}
+}
+
+// Gather local distances across each row into px=0
+task gather_dist_x() void {
+  mpi_x.gather(
+    0,
+    @ptrcast([*]u32, &out_dist),
+    @ptrcast([*]u32, &row_dist),
+    K,
+    gather_idx_x_task_id
+  );
+}
+
+// Gather local indices across each row into px=0
+task gather_idx_x() void {
+  mpi_x.gather(
+    0,
+    @ptrcast([*]u32, &out_idx),
+    @ptrcast([*]u32, &row_idx),
+    K,
+    gather_dist_y_task_id
+  );
+}
+
+// Gather row distances down the left column into PE(0,0)
+task gather_dist_y() void {
+  if (px == 0) {
+    mpi_y.gather(
+      0,
+      @ptrcast([*]u32, &row_dist),
+      @ptrcast([*]u32, &all_dist),
+      K * Pw,
+      gather_idx_y_task_id
+    );
+  } else {
+    @activate(EXIT);
+  }
+}
+
+// Gather row indices down the left column into PE(0,0)
+task gather_idx_y() void {
+  if (px == 0) {
+    mpi_y.gather(
+      0,
+      @ptrcast([*]u32, &row_idx),
+      @ptrcast([*]u32, &all_idx),
+      K * Pw,
+      merge_task_id
+    );
+  } else {
+    @activate(EXIT);
+  }
+}
+
+// PE(0,0) deterministic global merge
+task merge_global() void {
+  if ((px == 0) and (py == 0)) {
+    var used = @zeros([K * Pw * Ph]i16);
+
+    for (@range(i16, K * Pw * Ph)) |i| {
+      used[i] = 0;
+    }
+
+    for (@range(i16, K)) |k| {
+      var best_pos: i16 = 0;
+      var best_val: f32 = 3.402823e38;
+      var best_idx: i32 = 2147483647;
+
+      for (@range(i16, K * Pw * Ph)) |i| {
+        if (used[i] == 0) {
+          const cand_val: f32 = all_dist[i];
+          const cand_idx: i32 = all_idx[i];
+
+          if ((cand_val < best_val) or ((cand_val == best_val) and (cand_idx < best_idx))) {
+            best_val = cand_val;
+            best_idx = cand_idx;
+            best_pos = i;
+          }
+        }
+      }
+
+      global_dist[k] = best_val;
+      global_idx[k] = best_idx;
+      used[best_pos] = 1;
+    }
+  }
+
+  @activate(EXIT);
+}
+
+task f_exit() void {
+  sys_mod.unblock_cmd_stream();
+}
+
+comptime {
+  @bind_local_task(gather_dist_x, gather_dist_x_task_id);
+  @bind_local_task(gather_idx_x, gather_idx_x_task_id);
+  @bind_local_task(gather_dist_y, gather_dist_y_task_id);
+  @bind_local_task(gather_idx_y, gather_idx_y_task_id);
+  @bind_local_task(merge_global, merge_task_id);
+  @bind_local_task(f_exit, EXIT);
+
+  @export_symbol(ptr_D, "D");
+  @export_symbol(ptr_q, "q");
+  @export_symbol(ptr_out_dist, "out_dist");
+  @export_symbol(ptr_out_idx, "out_idx");
+  @export_symbol(ptr_global_dist, "global_dist");
+  @export_symbol(ptr_global_idx, "global_idx");
+  @export_symbol(main);
+}

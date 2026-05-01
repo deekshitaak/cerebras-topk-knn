@@ -1,0 +1,46 @@
+param P : u16;
+param d_dim : u16;
+param rows_per_pe : u16;
+param K : u16;
+
+const memcpy = @import_module("<memcpy/get_params>", .{
+  .width = P,
+  .height = P,
+});
+
+const c2d = @import_module("<collectives_2d/params>");
+
+layout {
+  @set_rectangle(P, P);
+
+  var Px: u16 = 0;
+  while (Px < P) : (Px += 1) {
+    var Py: u16 = 0;
+    const memcpy_params = memcpy.get_params(Px);
+
+    while (Py < P) : (Py += 1) {
+      const c2d_params = c2d.get_params(Px, Py, .{
+        .x_colors      = .{ @get_color(0),          @get_color(1) },
+        .x_entrypoints = .{ @get_local_task_id(14), @get_local_task_id(15) },
+        .y_colors      = .{ @get_color(4),          @get_color(5) },
+        .y_entrypoints = .{ @get_local_task_id(16), @get_local_task_id(17) },
+      });
+
+      @set_tile_code(Px, Py, "pe.csl", .{
+        .memcpy_params = memcpy_params,
+        .c2d_params = c2d_params,
+        .Mt = rows_per_pe,
+        .Nt = d_dim,
+        .K = K
+      });
+    }
+  }
+
+  @export_name("D", [*]f32, true);
+  @export_name("q", [*]f32, true);
+  @export_name("out_dist", [*]f32, true);
+  @export_name("out_idx", [*]i32, true);
+  @export_name("global_dist", [*]f32, true);
+  @export_name("global_idx", [*]i32, true);
+  @export_name("main", fn()void);
+}
