@@ -121,8 +121,3 @@ This design ensures:
 The hybrid approach balances performance and reliability on wafer-scale hardware.
 
 
-# Design: Wafer-Scale Top-K k-NN
-
-**Start Time:** April 29, 2026 — 8:00 PM  
-**End Time:** April 30, 2026 — 11:30 PM  
-**Total Time Spent:** ~8–10 hours
